@@ -1,0 +1,8 @@
+definition_version: 2
+entities:
+  decision_intelligence_app:
+    type: application package
+    identifier: ai_decision_intelligence_pkg
+    artifacts:
+      - snowflake_app/*
+    manifest: snowflake_app/manifest.yml

@@ -1,0 +1,9 @@
+manifest_version: 2
+version:
+  name: v1
+artifacts:
+  readme: readme.md
+  setup_script: setup.sql
+privileges:
+  - USE AI FUNCTIONS:
+      description: "Allows the app to call Snowflake Cortex AI functions for recommendations."
