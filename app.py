@@ -6,16 +6,17 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import warnings
 import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from io import StringIO
 from pathlib import Path
+from typing import Any
 
-import matplotlib.pyplot as plt
 import pandas as pd
-import streamlit as st
-from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 from src.ai_recommendation import generate_recommendations
 from src.data_cleaning import advanced_clean_dataset, clean_dataset
@@ -30,48 +31,19 @@ from src.prediction import train_model
 
 
 APP_TITLE = "AI Decision Intelligence Platform"
-APP_URL = "http://localhost:8501"
-APP_PORT = "8501"
+APP_HOST = "127.0.0.1"
+APP_PORT = 8501
+APP_URL = f"http://localhost:{APP_PORT}"
 SAMPLE_DATA_PATH = Path("data/sample_sales.csv")
 HERO_IMAGE_PATH = Path("assets/decision-hero.png")
 
 
-def streamlit_server_is_running() -> bool:
+def web_server_is_running() -> bool:
     try:
-        with urllib.request.urlopen(f"{APP_URL}/_stcore/health", timeout=1) as response:
+        with urllib.request.urlopen(f"{APP_URL}/api/health", timeout=1) as response:
             return response.status == 200
     except (OSError, urllib.error.URLError):
         return False
-
-
-def launch_streamlit() -> None:
-    """Allow VS Code's normal Python run button to launch the browser app."""
-    if streamlit_server_is_running():
-        webbrowser.open(APP_URL)
-        print(f"App is already running: {APP_URL}")
-        return
-
-    command = [
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        __file__,
-        "--server.port",
-        APP_PORT,
-        "--server.headless",
-        "true",
-        "--browser.gatherUsageStats",
-        "false",
-    ]
-    process = subprocess.Popen(command)
-    time.sleep(2)
-    webbrowser.open(APP_URL)
-    process.wait()
-
-
-def running_inside_streamlit() -> bool:
-    return get_script_run_ctx() is not None
 
 
 def load_csv_bytes(file_content: bytes) -> pd.DataFrame:
@@ -91,17 +63,14 @@ def load_json_bytes(file_content: bytes) -> pd.DataFrame:
         return pd.json_normalize(data)
 
 
-def load_uploaded_file(uploaded_file) -> pd.DataFrame:
-    file_name = uploaded_file.name.lower()
-    file_content = uploaded_file.getvalue()
-
+def load_file_bytes(file_name: str, file_content: bytes) -> pd.DataFrame:
+    file_name = file_name.lower()
     if file_name.endswith(".csv"):
         return load_csv_bytes(file_content)
     if file_name.endswith((".xlsx", ".xls")):
         return pd.read_excel(BytesIO(file_content))
     if file_name.endswith(".json"):
         return load_json_bytes(file_content)
-
     raise ValueError("Unsupported file type. Upload a CSV, Excel, or JSON file.")
 
 
@@ -115,11 +84,10 @@ def dataframe_to_csv(df: pd.DataFrame) -> bytes:
     return df.to_csv(index=False).encode("utf-8")
 
 
-def image_data_uri(image_path: Path) -> str:
-    if not image_path.exists():
-        return ""
-    encoded = base64.b64encode(image_path.read_bytes()).decode("utf-8")
-    return f"data:image/png;base64,{encoded}"
+def parse_datetime_safely(series: pd.Series) -> pd.Series:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return pd.to_datetime(series, errors="coerce")
 
 
 def get_column_groups(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
@@ -129,7 +97,7 @@ def get_column_groups(df: pd.DataFrame) -> tuple[list[str], list[str], list[str]
     for column in df.columns:
         if column in numeric_columns:
             continue
-        parsed = pd.to_datetime(df[column], errors="coerce")
+        parsed = parse_datetime_safely(df[column])
         if parsed.notna().mean() >= 0.8:
             date_columns.append(column)
 
@@ -154,793 +122,1161 @@ def build_quality_report(df: pd.DataFrame) -> pd.DataFrame:
     return report.sort_values(["Missing %", "Unique"], ascending=[False, False])
 
 
-def render_theme() -> None:
-    css = """
-        <style>
-            :root {
-                --ink: #10242b;
-                --muted: #53666f;
-                --page: #eef5f5;
-                --panel: #ffffff;
-                --soft-panel: #f7fbfb;
-                --border: #d9e6e7;
-                --teal: #007d83;
-                --cyan: #13a8ba;
-                --gold: #b98421;
-                --blue: #245f7d;
-            }
-
-            .stApp {
-                background:
-                    linear-gradient(180deg, #f7fbfb 0%, var(--page) 44%, #f7fbfb 100%),
-                    radial-gradient(circle at 84% 80px, rgba(19, 168, 186, 0.16), transparent 32%),
-                    radial-gradient(circle at 20% 120px, rgba(185, 132, 33, 0.12), transparent 28%);
-                color: var(--ink);
-            }
-
-            .block-container {
-                max-width: 1240px;
-                padding-top: 1.2rem;
-                padding-bottom: 3rem;
-            }
-
-            [data-testid="stSidebar"] {
-                background: #ffffff;
-                border-right: 1px solid var(--border);
-            }
-
-            [data-testid="stSidebar"] * {
-                color: var(--ink);
-            }
-
-            [data-testid="stSidebar"] p,
-            [data-testid="stSidebar"] label {
-                color: var(--muted);
-            }
-
-            .hero {
-                min-height: auto;
-                display: block;
-                padding: 1rem 0 1.25rem;
-                color: var(--ink);
-            }
-
-            .hero-chip {
-                width: fit-content;
-                padding: 0.5rem 0.8rem;
-                border: 1px solid #b8dddf;
-                border-radius: 999px;
-                background: #e8f7f8;
-                color: var(--teal);
-                font-size: 0.9rem;
-                font-weight: 850;
-                letter-spacing: 0;
-                text-transform: uppercase;
-            }
-
-            .hero-chip span {
-                color: var(--blue);
-            }
-
-            .hero h1 {
-                max-width: 920px;
-                margin: 0.95rem 0 0.75rem;
-                color: var(--ink);
-                font-size: 2.35rem;
-                line-height: 1.12;
-                letter-spacing: 0;
-            }
-
-            .hero p {
-                max-width: 760px;
-                color: var(--muted);
-                font-size: 1.02rem;
-                line-height: 1.6;
-            }
-
-            .hero-row {
-                display: grid;
-                grid-template-columns: repeat(4, minmax(0, 1fr));
-                gap: 0.75rem;
-                margin-top: 1rem;
-            }
-
-            .hero-pill {
-                padding: 0.8rem;
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                background: #ffffff;
-                box-shadow: 0 10px 24px rgba(12, 47, 56, 0.06);
-            }
-
-            .hero-pill strong {
-                display: block;
-                color: var(--ink);
-                font-size: 0.98rem;
-            }
-
-            .hero-pill span {
-                display: block;
-                color: var(--muted);
-                font-size: 0.78rem;
-                margin-top: 0.2rem;
-            }
-
-            .hero-cta-row {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 0.7rem;
-                margin-top: 1.4rem;
-            }
-
-            .hero-cta {
-                display: inline-block;
-                padding: 0.72rem 0.95rem;
-                border-radius: 8px;
-                color: #ffffff;
-                font-weight: 780;
-                background: linear-gradient(135deg, var(--teal), var(--cyan));
-                box-shadow: 0 16px 34px rgba(0, 133, 140, 0.28);
-            }
-
-            .hero-ghost {
-                display: inline-block;
-                padding: 0.72rem 0.95rem;
-                border-radius: 8px;
-                color: var(--teal);
-                font-weight: 750;
-                border: 1px solid #b8dddf;
-                background: #ffffff;
-            }
-
-            .workflow-strip {
-                display: grid;
-                grid-template-columns: repeat(4, minmax(160px, 1fr));
-                gap: 0.8rem;
-                margin: 0 0 1.25rem;
-            }
-
-            .workflow-card {
-                background: rgba(255, 255, 255, 0.96);
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                padding: 1rem;
-                box-shadow: 0 18px 44px rgba(12, 47, 56, 0.1);
-            }
-
-            .workflow-card span {
-                display: block;
-                color: var(--teal);
-                font-weight: 820;
-                font-size: 0.78rem;
-                margin-bottom: 0.35rem;
-            }
-
-            .workflow-card strong {
-                display: block;
-                color: var(--ink);
-                font-size: 1rem;
-                margin-bottom: 0.2rem;
-            }
-
-            .workflow-card p {
-                margin: 0;
-                color: var(--muted);
-                font-size: 0.86rem;
-                line-height: 1.45;
-            }
-
-            .services-grid {
-                display: grid;
-                grid-template-columns: repeat(3, minmax(0, 1fr));
-                gap: 1rem;
-                margin-top: 1rem;
-            }
-
-            .service-card {
-                background: var(--panel);
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                padding: 1.15rem;
-                box-shadow: 0 18px 42px rgba(12, 47, 56, 0.08);
-                position: relative;
-                overflow: hidden;
-            }
-
-            .service-card::before {
-                content: "";
-                position: absolute;
-                inset: 0 0 auto;
-                height: 4px;
-                background: linear-gradient(90deg, var(--teal), var(--gold));
-            }
-
-            .service-card h3 {
-                margin: 0.2rem 0 0.45rem;
-                font-size: 1.05rem;
-                color: var(--ink);
-            }
-
-            .service-card p {
-                margin: 0;
-                color: var(--muted);
-                line-height: 1.55;
-                font-size: 0.92rem;
-            }
-
-            .service-band {
-                margin-top: 1.1rem;
-                background: linear-gradient(135deg, rgba(0, 133, 140, 0.14), rgba(32, 92, 122, 0.12), rgba(201, 145, 47, 0.12));
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                padding: 1rem 1.1rem;
-            }
-
-            .surface {
-                background: var(--panel);
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                padding: 1.05rem 1.1rem;
-                box-shadow: 0 18px 44px rgba(12, 47, 56, 0.08);
-            }
-
-            div[data-testid="stMetric"] {
-                background: var(--panel);
-                border: 1px solid var(--border);
-                border-radius: 8px;
-                padding: 1rem;
-                box-shadow: 0 18px 42px rgba(12, 47, 56, 0.08);
-            }
-
-            div[data-testid="stMetric"] label {
-                color: var(--muted);
-                font-weight: 750;
-            }
-
-            .stButton > button,
-            .stDownloadButton > button {
-                border-radius: 8px;
-                border: 1px solid rgba(0, 133, 140, 0.24);
-                background: linear-gradient(135deg, var(--teal), var(--cyan));
-                color: white;
-                font-weight: 750;
-            }
-
-            .stTabs [data-baseweb="tab-list"] {
-                gap: 0.35rem;
-                background: #ffffff;
-                border: 1px solid var(--border);
-                border-radius: 12px;
-                padding: 0.45rem;
-                box-shadow: 0 14px 34px rgba(12, 47, 56, 0.06);
-                flex-wrap: wrap;
-            }
-
-            .stTabs [data-baseweb="tab"] {
-                border-radius: 9px;
-                font-weight: 750;
-                background: transparent;
-                padding: 0.45rem 0.75rem;
-                min-height: 2.25rem;
-            }
-
-            .stTabs [aria-selected="true"] {
-                background: #e8f7f8;
-                color: var(--teal);
-                box-shadow: none;
-            }
-
-            h2, h3 {
-                letter-spacing: 0;
-                color: var(--ink);
-            }
-
-            @media (max-width: 900px) {
-                .hero-row,
-                .workflow-strip,
-                .services-grid {
-                    grid-template-columns: 1fr;
-                }
-
-                .hero h1 {
-                    font-size: 1.9rem;
-                }
-            }
-        </style>
-        """
-    st.markdown(
-        css,
-        unsafe_allow_html=True,
-    )
-
-
-def render_hero() -> None:
-    st.markdown(
-        """
-        <section class="hero">
-            <div class="hero-chip"><span>AI-powered</span> decision intelligence</div>
-            <h1>From raw data files to predictions, drivers, and next best actions.</h1>
-            <p>
-                Upload CSV, Excel, or JSON data. The app profiles quality, cleans records,
-                explores patterns, recommends decisions, and trains an explainable model.
-            </p>
-            <div class="hero-cta-row">
-                <span class="hero-cta">Upload CSV, Excel, or JSON</span>
-                <span class="hero-ghost">Or try sample sales data</span>
-            </div>
-            <div class="hero-row">
-                <div class="hero-pill"><strong>Analyze</strong><span>Quality and structure</span></div>
-                <div class="hero-pill"><strong>Explore</strong><span>Charts and trends</span></div>
-                <div class="hero-pill"><strong>Predict</strong><span>Model and drivers</span></div>
-                <div class="hero-pill"><strong>Recommend</strong><span>Next best actions</span></div>
-            </div>
-        </section>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_workflow_strip() -> None:
-    st.markdown(
-        """
-        <section class="workflow-strip">
-            <div class="workflow-card">
-                <span>01</span>
-                <strong>Load Data</strong>
-                <p>Upload CSV, Excel, or JSON data, or use the sample dataset to start immediately.</p>
-            </div>
-            <div class="workflow-card">
-                <span>02</span>
-                <strong>Profile Quality</strong>
-                <p>Review missing values, duplicates, column types, and summary statistics.</p>
-            </div>
-            <div class="workflow-card">
-                <span>03</span>
-                <strong>Predict Outcome</strong>
-                <p>Train a baseline model and see the drivers behind predictions.</p>
-            </div>
-            <div class="workflow-card">
-                <span>04</span>
-                <strong>Recommend Action</strong>
-                <p>Convert analysis into practical business next steps.</p>
-            </div>
-        </section>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
-def render_empty_state() -> None:
-    left, right = st.columns([1.25, 1])
-    with left:
-        st.markdown('<div class="surface">', unsafe_allow_html=True)
-        st.subheader("Start your analysis")
-        st.write(
-            "Use the sidebar to upload a CSV, Excel, or JSON file. You can also switch to the sample dataset "
-            "to see the complete workflow immediately."
-        )
-        st.write("Expected workflow: analyze data, clean it, explore patterns, generate recommendations, and predict an outcome.")
-        st.markdown("</div>", unsafe_allow_html=True)
-    with right:
-        st.info("Choose a data source in the sidebar to begin.")
-
-
-def render_metric_row(df: pd.DataFrame) -> None:
-    summary = basic_summary(df)
-    columns = st.columns(4)
-    columns[0].metric("Rows", f"{summary['rows']:,}")
-    columns[1].metric("Columns", f"{summary['columns']:,}")
-    columns[2].metric("Missing Cells", f"{summary['missing_cells']:,}")
-    columns[3].metric("Duplicate Rows", f"{summary['duplicate_rows']:,}")
-
-
-def render_dashboard(df: pd.DataFrame) -> None:
-    render_metric_row(df)
-
-    st.subheader("Decision Workspace")
-    render_data_preview(df, title="Full Data Preview", key_prefix="dashboard_preview")
-
-    st.subheader("Executive Insights")
-    for insight in generate_text_insights(df):
-        st.write(f"- {insight}")
-
-
-def render_data_preview(df: pd.DataFrame, title: str = "Data Preview", key_prefix: str = "preview") -> None:
-    st.subheader(title)
-    if len(df) <= 5000:
-        st.caption(f"Showing all {len(df):,} rows and {df.shape[1]:,} columns.")
-        preview_df = df
-    else:
-        row_limit = st.number_input(
-            "Rows to display",
-            min_value=100,
-            max_value=len(df),
-            value=5000,
-            step=500,
-            key=f"{key_prefix}_row_limit",
-        )
-        st.caption(f"Showing {row_limit:,} of {len(df):,} rows.")
-        preview_df = df.head(int(row_limit))
-
-    st.dataframe(preview_df, use_container_width=True, height=520)
-
-
-def render_services() -> None:
-    st.subheader("Services Offered")
-    st.write(
-        "This platform can be positioned as a decision intelligence service for teams that "
-        "need faster analysis, prediction, and action recommendations from business data."
-    )
-
-    st.markdown(
-        """
-        <div class="services-grid">
-            <div class="service-card">
-                <h3>Data Analysis</h3>
-                <p>Upload CSV, Excel, or JSON data, inspect rows and columns, check missing values, and understand dataset structure.</p>
-            </div>
-            <div class="service-card">
-                <h3>Data Cleaning</h3>
-                <p>Remove duplicate records, standardize column names, fill missing values, and download a cleaned dataset.</p>
-            </div>
-            <div class="service-card">
-                <h3>Prediction Models</h3>
-                <p>Choose an outcome column and train a baseline machine learning model for regression or classification.</p>
-            </div>
-            <div class="service-card">
-                <h3>Model Explainability</h3>
-                <p>View feature importance so business users can understand which columns are influencing predictions.</p>
-            </div>
-            <div class="service-card">
-                <h3>Decision Recommendations</h3>
-                <p>Generate practical next steps based on data quality, metric behavior, and business performance signals.</p>
-            </div>
-            <div class="service-card">
-                <h3>Snowflake AI Ready</h3>
-                <p>Use the Snowflake and Cortex modules as a path toward warehouse-scale AI recommendations and native app packaging.</p>
-            </div>
-        </div>
-        <div class="service-band">
-            <strong>Best fit:</strong> sales analysis, customer churn prediction, operations monitoring,
-            cost optimization, demand forecasting, and KPI performance review.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.subheader("Prediction Service Examples")
-    examples = pd.DataFrame(
-        [
-            {
-                "Use Case": "Sales Forecasting",
-                "Target Column": "sales",
-                "Business Value": "Estimate future sales and identify revenue drivers.",
-            },
-            {
-                "Use Case": "Customer Churn",
-                "Target Column": "churn",
-                "Business Value": "Predict customers likely to leave and plan retention actions.",
-            },
-            {
-                "Use Case": "Profit Risk",
-                "Target Column": "profit",
-                "Business Value": "Find factors that improve or reduce profitability.",
-            },
-            {
-                "Use Case": "Operational Delay",
-                "Target Column": "delay_status",
-                "Business Value": "Predict delays and prioritize process improvements.",
-            },
-        ]
-    )
-    st.dataframe(examples, use_container_width=True, hide_index=True)
-
-
-def render_data_quality(df: pd.DataFrame) -> None:
-    quality_report = build_quality_report(df)
-
-    st.subheader("Column Health")
-    st.dataframe(quality_report, use_container_width=True, hide_index=True)
-
-    missing_columns = quality_report[quality_report["Missing"] > 0]
-    if missing_columns.empty:
-        st.success("No missing values found in this dataset.")
-        return
-
-    st.subheader("Missing Values by Column")
-    chart_data = missing_columns.set_index("Column")["Missing %"]
-    st.bar_chart(chart_data)
-
-
-def render_cleaning(original_df: pd.DataFrame, cleaned_df: pd.DataFrame, cleaning_level: str) -> None:
-    original = basic_summary(original_df)
-    cleaned = basic_summary(cleaned_df)
-
-    st.subheader(f"{cleaning_level} Impact")
-    columns = st.columns(4)
-    columns[0].metric("Rows", f"{cleaned['rows']:,}", cleaned["rows"] - original["rows"])
-    columns[1].metric("Columns", f"{cleaned['columns']:,}", cleaned["columns"] - original["columns"])
-    columns[2].metric(
-        "Missing Cells",
-        f"{cleaned['missing_cells']:,}",
-        cleaned["missing_cells"] - original["missing_cells"],
-    )
-    columns[3].metric(
-        "Duplicate Rows",
-        f"{cleaned['duplicate_rows']:,}",
-        cleaned["duplicate_rows"] - original["duplicate_rows"],
-    )
-
-    render_data_preview(cleaned_df, title="Full Cleaned Data Preview", key_prefix="cleaned_preview")
-    st.download_button(
-        "Download Cleaned CSV",
-        data=dataframe_to_csv(cleaned_df),
-        file_name="cleaned_dataset.csv",
-        mime="text/csv",
-    )
-
-
-def render_profile(df: pd.DataFrame, numeric_columns: list[str]) -> None:
-    if not numeric_columns:
-        st.info("No numeric columns found for profiling.")
-        return
-
-    st.subheader("Numeric Summary")
-    st.dataframe(numeric_summary(df), use_container_width=True)
-
-    corr = correlation_report(df)
-    if corr.empty:
-        st.info("At least two numeric columns are needed for correlation.")
-        return
-
-    st.subheader("Correlation Heatmap")
-    fig, ax = plt.subplots(figsize=(8, 5))
-    image = ax.imshow(corr, cmap="GnBu", vmin=-1, vmax=1)
-    ax.set_xticks(range(len(corr.columns)), corr.columns, rotation=45, ha="right")
-    ax.set_yticks(range(len(corr.index)), corr.index)
-    fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04)
-    st.pyplot(fig, clear_figure=True)
-
-
-def render_explore(
-    df: pd.DataFrame,
-    numeric_columns: list[str],
-    categorical_columns: list[str],
-    date_columns: list[str],
-) -> None:
-    if not numeric_columns:
-        st.info("Upload data with numeric columns to explore charts.")
-        return
-
-    controls, chart = st.columns([1, 2])
-    metric = controls.selectbox("Metric", numeric_columns)
-    view = controls.radio("Chart", ["Distribution", "Category comparison", "Trend"], horizontal=False)
-
-    with chart:
-        if view == "Distribution":
-            fig, ax = plt.subplots(figsize=(8, 4))
-            df[metric].dropna().hist(ax=ax, bins=30, color="#00858c")
-            ax.set_title(f"Distribution of {metric}")
-            ax.set_xlabel(metric)
-            ax.set_ylabel("Rows")
-            st.pyplot(fig, clear_figure=True)
-        elif view == "Category comparison":
-            if not categorical_columns:
-                st.info("No categorical columns found.")
-                return
-            category = controls.selectbox("Group by", categorical_columns)
-            grouped = (
-                df.groupby(category, dropna=False)[metric]
-                .mean()
-                .sort_values(ascending=False)
-                .head(10)
-            )
-            st.bar_chart(grouped)
-        else:
-            if not date_columns:
-                st.info("No date-like columns found.")
-                return
-            date_column = controls.selectbox("Date column", date_columns)
-            trend_df = df[[date_column, metric]].copy()
-            trend_df[date_column] = pd.to_datetime(trend_df[date_column], errors="coerce")
-            trend_df = (
-                trend_df.dropna()
-                .set_index(date_column)
-                .sort_index()
-                .resample("ME")[metric]
-                .mean()
-            )
-            st.line_chart(trend_df)
-
-
-def render_recommendations(df: pd.DataFrame, numeric_columns: list[str]) -> None:
-    st.subheader("Decision Recommendations")
-    focus_column = st.selectbox("Focus metric", numeric_columns) if numeric_columns else None
-    recommendations = generate_recommendations(df, focus_column)
-
-    for index, recommendation in enumerate(recommendations, start=1):
-        st.markdown(f"**{index}.** {recommendation}")
-
-
-def render_prediction(df: pd.DataFrame) -> None:
-    if df.shape[0] < 10:
-        st.info("Prediction needs at least 10 rows.")
-        return
-
-    target = st.selectbox("Outcome to predict", df.columns)
-    if not st.button("Train Baseline Model"):
-        st.caption("Choose a target column and train a baseline model to see metrics and drivers.")
-        return
-
-    try:
-        with st.spinner("Training model and calculating feature importance..."):
-            result = train_model(df, target_column=target)
-    except Exception as exc:
-        st.error(f"Training failed: {exc}")
-        return
-
-    st.success(f"Trained a {result.task_type} model for '{result.target_column}'.")
-
-    metric_columns = st.columns(max(1, len(result.metrics)))
-    for index, (name, value) in enumerate(result.metrics.items()):
-        metric_columns[index].metric(name.replace("_", " ").title(), f"{value:,.3f}")
-
-    left, right = st.columns([1.15, 1])
-    with left:
-        st.subheader("Feature Importance")
-        if result.feature_importance.empty:
-            st.info("Feature importance was not available.")
-        else:
-            top_features = result.feature_importance.head(12).set_index("feature")["importance"]
-            st.bar_chart(top_features)
-    with right:
-        st.subheader("Actual vs Predicted")
-        st.dataframe(result.test_predictions.head(50), use_container_width=True, hide_index=True)
-
-    with st.expander("View feature importance table"):
-        st.dataframe(result.feature_importance, use_container_width=True, hide_index=True)
-
-
-def get_dataset_from_sidebar() -> tuple[pd.DataFrame | None, list[str], str, float, bool]:
-    with st.sidebar:
-        st.header("Data Source")
-        source = st.radio("Choose data", ["Upload file", "Use sample data"])
-
-        df = None
-        if source == "Upload file":
-            uploaded_file = st.file_uploader(
-                "Data file",
-                type=["csv", "xlsx", "xls", "json"],
-                help="Supported formats: CSV, Excel workbook, and JSON.",
-            )
-            if uploaded_file is not None:
-                try:
-                    df = load_uploaded_file(uploaded_file)
-                except Exception as exc:
-                    st.error(f"Could not load {uploaded_file.name}: {exc}")
-                    df = None
-                else:
-                    st.success(f"Loaded {uploaded_file.name}")
-                    st.caption(f"{df.shape[0]:,} rows x {df.shape[1]:,} columns")
-        else:
-            df = load_sample_data()
-            st.caption(f"Loaded {SAMPLE_DATA_PATH}")
-
-        columns_to_drop = []
-        if df is not None and not df.empty:
-            st.header("Column Control")
-            columns_to_drop = st.multiselect(
-                "Drop columns",
-                options=df.columns.tolist(),
-                help="Selected columns will be removed before cleaning, profiling, recommendations, and prediction.",
-            )
-
-        st.header("Cleaning")
-        cleaning_level = st.radio(
-            "Cleaning level",
-            ["No cleaning", "Basic cleaning", "Advanced cleaning"],
-            index=2,
-        )
-        missing_threshold = st.slider(
-            "Drop columns missing above",
-            min_value=0,
-            max_value=100,
-            value=50,
-            step=5,
-            format="%d%%",
-        )
-        use_cleaned_data = st.toggle("Use cleaned data across tabs", value=True)
-
-    return df, columns_to_drop, cleaning_level, missing_threshold / 100, use_cleaned_data
-
-
 def apply_selected_cleaning(
     df: pd.DataFrame,
+    columns_to_drop: list[str],
     cleaning_level: str,
     missing_threshold: float,
 ) -> pd.DataFrame:
-    if cleaning_level == "No cleaning":
-        return df.copy()
-    if cleaning_level == "Basic cleaning":
-        return clean_dataset(df, missing_threshold=missing_threshold)
-    return advanced_clean_dataset(df, missing_threshold=missing_threshold)
+    selected_columns = [column for column in columns_to_drop if column in df.columns]
+    working_df = df.drop(columns=selected_columns) if selected_columns else df.copy()
+
+    if cleaning_level == "Advanced":
+        return advanced_clean_dataset(working_df, missing_threshold=missing_threshold)
+    return clean_dataset(working_df, missing_threshold=missing_threshold)
 
 
-def render_cleaning_level_note(cleaning_level: str) -> None:
-    notes = {
-        "No cleaning": "Using the original uploaded data without automatic changes.",
-        "Basic cleaning": "Standardizes column names, removes duplicates, drops highly missing columns, and fills missing values.",
-        "Advanced cleaning": (
-            "Adds text normalization, date parsing, numeric-text conversion, outlier capping, "
-            "constant-column removal, duplicate removal, and missing-value handling."
-        ),
+def dataframe_payload(df: pd.DataFrame, rows: int = 12) -> list[dict[str, Any]]:
+    text = df.head(rows).to_json(orient="records", date_format="iso")
+    return json.loads(text)
+
+
+def table_payload(df: pd.DataFrame, rows: int = 12) -> dict[str, Any]:
+    return {
+        "columns": [str(column) for column in df.columns],
+        "records": dataframe_payload(df, rows=rows),
+        "totalRows": int(len(df)),
     }
-    st.caption(notes[cleaning_level])
 
 
-def render_streamlit_app() -> None:
-    st.set_page_config(page_title=APP_TITLE, page_icon=":bar_chart:", layout="wide")
-    render_theme()
-    render_hero()
-    render_workflow_strip()
-
-    try:
-        df, columns_to_drop, cleaning_level, missing_threshold, use_cleaned_data = get_dataset_from_sidebar()
-    except Exception as exc:
-        st.error(f"Could not load data: {exc}")
-        return
-
-    if df is None:
-        render_empty_state()
-        return
-
+def frame_to_records(df: pd.DataFrame, rows: int = 50) -> list[dict[str, Any]]:
     if df.empty:
-        st.warning("The selected dataset has no rows.")
+        return []
+    return json.loads(df.head(rows).to_json(orient="records", date_format="iso"))
+
+
+def chart_series(series: pd.Series, limit: int = 12) -> list[dict[str, Any]]:
+    return [
+        {"label": str(index), "value": float(value) if pd.notna(value) else 0.0}
+        for index, value in series.head(limit).items()
+    ]
+
+
+def load_dataset_from_payload(payload: dict[str, Any]) -> pd.DataFrame:
+    if payload.get("source") == "sample":
+        return load_sample_data()
+
+    file_name = payload.get("fileName") or ""
+    file_base64 = payload.get("fileBase64") or ""
+    if not file_name or not file_base64:
+        raise ValueError("Choose the sample data or upload a CSV, Excel, or JSON file.")
+    return load_file_bytes(file_name, base64.b64decode(file_base64))
+
+
+def analyze_dataset(payload: dict[str, Any]) -> dict[str, Any]:
+    original_df = load_dataset_from_payload(payload)
+    cleaning_level = payload.get("cleaningLevel") or "Advanced"
+    missing_threshold = float(payload.get("missingThreshold", 0.5))
+    columns_to_drop = payload.get("columnsToDrop") or []
+    cleaned_df = apply_selected_cleaning(
+        original_df,
+        columns_to_drop=columns_to_drop,
+        cleaning_level=cleaning_level,
+        missing_threshold=missing_threshold,
+    )
+    active_df = cleaned_df
+    numeric_columns, categorical_columns, date_columns = get_column_groups(active_df)
+    quality = build_quality_report(active_df)
+    original_summary = basic_summary(original_df)
+    cleaned_summary = basic_summary(cleaned_df)
+    recommendations = generate_recommendations(
+        active_df,
+        numeric_columns[0] if numeric_columns else None,
+    )
+    missing_series = quality.set_index("Column")["Missing %"] if not quality.empty else pd.Series(dtype=float)
+
+    return {
+        "sourceName": "Sample sales data" if payload.get("source") == "sample" else payload.get("fileName"),
+        "cleaningLevel": cleaning_level,
+        "summary": cleaned_summary,
+        "originalSummary": original_summary,
+        "cleaningImpact": {
+            "rows": cleaned_summary["rows"] - original_summary["rows"],
+            "columns": cleaned_summary["columns"] - original_summary["columns"],
+            "missingCells": cleaned_summary["missing_cells"] - original_summary["missing_cells"],
+            "duplicateRows": cleaned_summary["duplicate_rows"] - original_summary["duplicate_rows"],
+        },
+        "columns": {
+            "all": active_df.columns.tolist(),
+            "numeric": numeric_columns,
+            "categorical": categorical_columns,
+            "date": date_columns,
+        },
+        "insights": generate_text_insights(active_df),
+        "recommendations": recommendations,
+        "quality": frame_to_records(quality, rows=30),
+        "numericSummary": frame_to_records(numeric_summary(active_df), rows=30),
+        "correlation": frame_to_records(correlation_report(active_df), rows=30),
+        "missingChart": chart_series(missing_series[missing_series > 0], limit=10),
+        "preview": table_payload(active_df, rows=16),
+        "csvBase64": base64.b64encode(dataframe_to_csv(cleaned_df)).decode("ascii"),
+    }
+
+
+def train_prediction(payload: dict[str, Any]) -> dict[str, Any]:
+    df = load_dataset_from_payload(payload)
+    cleaned_df = apply_selected_cleaning(
+        df,
+        columns_to_drop=payload.get("columnsToDrop") or [],
+        cleaning_level=payload.get("cleaningLevel") or "Advanced",
+        missing_threshold=float(payload.get("missingThreshold", 0.5)),
+    )
+    target = payload.get("target")
+    if not target:
+        raise ValueError("Choose an outcome column before training.")
+
+    result = train_model(cleaned_df, target_column=target)
+    return {
+        "taskType": result.task_type,
+        "modelName": result.model_name,
+        "targetColumn": result.target_column,
+        "metrics": result.metrics,
+        "featureImportance": frame_to_records(result.feature_importance, rows=12),
+        "predictions": frame_to_records(result.test_predictions, rows=30),
+    }
+
+
+INDEX_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Decision Intelligence Platform</title>
+  <style>
+    :root {
+      --ink: #10242b;
+      --muted: #53666f;
+      --page: #eef5f5;
+      --panel: #ffffff;
+      --soft: #f7fbfb;
+      --border: #d9e6e7;
+      --teal: #007d83;
+      --cyan: #13a8ba;
+      --gold: #b98421;
+      --blue: #245f7d;
+      --danger: #a33d2f;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        linear-gradient(180deg, #f7fbfb 0%, var(--page) 42%, #ffffff 100%),
+        radial-gradient(circle at 88% 4%, rgba(19, 168, 186, 0.18), transparent 28%),
+        radial-gradient(circle at 10% 10%, rgba(185, 132, 33, 0.12), transparent 24%);
+    }
+
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      backdrop-filter: blur(18px);
+      background: rgba(247, 251, 251, 0.88);
+      border-bottom: 1px solid rgba(217, 230, 231, 0.8);
+    }
+
+    .nav {
+      width: min(1180px, calc(100% - 32px));
+      margin: 0 auto;
+      min-height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 900;
+      color: var(--ink);
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #005f66, #13a8ba 58%, #b98421);
+      box-shadow: 0 12px 24px rgba(0, 125, 131, 0.24);
+    }
+
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      color: var(--muted);
+      font-size: 0.94rem;
+      font-weight: 750;
+    }
+
+    .shell {
+      width: min(1280px, calc(100% - 32px));
+      margin: 0 auto;
+    }
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.95fr);
+      gap: 34px;
+      align-items: center;
+      min-height: calc(100vh - 112px);
+      padding: 34px 0 24px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+      padding: 8px 12px;
+      border: 1px solid #b8dddf;
+      border-radius: 999px;
+      background: #e8f7f8;
+      color: var(--teal);
+      font-size: 0.82rem;
+      font-weight: 900;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 18px 0 14px;
+      max-width: 780px;
+      font-size: clamp(2.2rem, 5vw, 4.8rem);
+      line-height: 0.96;
+      letter-spacing: 0;
+    }
+
+    .hero-copy {
+      max-width: 680px;
+      color: var(--muted);
+      font-size: 1.06rem;
+      line-height: 1.7;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 24px;
+    }
+
+    .btn {
+      min-height: 46px;
+      border: 0;
+      border-radius: 10px;
+      padding: 0 18px;
+      font-weight: 900;
+      color: #ffffff;
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.23), rgba(255, 255, 255, 0) 42%),
+        linear-gradient(135deg, #005f66 0%, #089aa8 48%, #245f7d 100%);
+      box-shadow:
+        0 18px 34px rgba(0, 125, 131, 0.28),
+        inset 0 1px 0 rgba(255, 255, 255, 0.3);
+      transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+    }
+
+    .btn:hover {
+      transform: translateY(-2px);
+      filter: saturate(1.08) brightness(1.02);
+      box-shadow: 0 24px 44px rgba(0, 125, 131, 0.34);
+    }
+
+    .btn:disabled {
+      cursor: wait;
+      filter: grayscale(0.2);
+      opacity: 0.75;
+      transform: none;
+    }
+
+    .btn.secondary {
+      color: var(--teal);
+      border: 1px solid #b8dddf;
+      background: linear-gradient(180deg, #ffffff, #eefafa);
+      box-shadow: 0 12px 26px rgba(12, 47, 56, 0.08);
+    }
+
+    .hero-visual {
+      min-height: 520px;
+      border-radius: 18px;
+      background:
+        linear-gradient(180deg, rgba(16, 36, 43, 0.08), rgba(16, 36, 43, 0.22)),
+        url("/assets/decision-hero.png") center / cover;
+      box-shadow: 0 28px 70px rgba(12, 47, 56, 0.2);
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero-visual::after {
+      content: "";
+      position: absolute;
+      inset: auto 18px 18px;
+      height: 132px;
+      border: 1px solid rgba(255, 255, 255, 0.34);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.84);
+      backdrop-filter: blur(18px);
+      box-shadow: 0 18px 44px rgba(12, 47, 56, 0.22);
+    }
+
+    .visual-card {
+      position: absolute;
+      z-index: 1;
+      left: 38px;
+      right: 38px;
+      bottom: 42px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .visual-card span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.75rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .visual-card strong {
+      display: block;
+      margin-top: 4px;
+      font-size: 1.3rem;
+    }
+
+    .workspace {
+      padding: 24px 0 56px;
+    }
+
+    .command {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(420px, 1.05fr);
+      gap: 22px;
+      align-items: stretch;
+      margin-bottom: 22px;
+    }
+
+    .panel {
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 18px 44px rgba(12, 47, 56, 0.08);
+    }
+
+    .panel h2, .panel h3 {
+      margin: 0 0 10px;
+      letter-spacing: 0;
+    }
+
+    .panel p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .field {
+      display: grid;
+      gap: 7px;
+    }
+
+    label {
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 850;
+      text-transform: uppercase;
+    }
+
+    input[type="file"], select, input[type="range"] {
+      width: 100%;
+    }
+
+    select, .file-input {
+      min-height: 44px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #ffffff;
+      color: var(--ink);
+      padding: 0 12px;
+      font-weight: 750;
+    }
+
+    .action-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 18px;
+    }
+
+    .tool-action {
+      min-height: 92px;
+      display: grid;
+      align-content: center;
+      gap: 3px;
+      text-align: left;
+      white-space: normal;
+    }
+
+    .tool-action span {
+      display: block;
+      color: inherit;
+      font-size: 0.96rem;
+      line-height: 1.18;
+    }
+
+    .tool-action small {
+      display: block;
+      color: rgba(255, 255, 255, 0.82);
+      font-size: 0.76rem;
+      font-weight: 750;
+      line-height: 1.25;
+    }
+
+    .tool-action.secondary small {
+      color: #5c777f;
+    }
+
+    .workflow-guide {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .guide-step {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #f8fcfc;
+      padding: 12px;
+    }
+
+    .guide-step strong {
+      display: block;
+      margin-bottom: 4px;
+      font-size: 0.9rem;
+    }
+
+    .guide-step span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.82rem;
+      line-height: 1.4;
+    }
+
+    .service-panel {
+      display: grid;
+      gap: 18px;
+      align-content: start;
+      background:
+        linear-gradient(135deg, rgba(0, 125, 131, 0.09), rgba(185, 132, 33, 0.08)),
+        rgba(255, 255, 255, 0.96);
+    }
+
+    .service-panel h3 {
+      font-size: 1.55rem;
+      line-height: 1.15;
+    }
+
+    .service-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .service-item {
+      min-height: 132px;
+      border: 1px solid #cfe1e3;
+      border-radius: 10px;
+      background: #ffffff;
+      padding: 16px;
+      box-shadow: 0 14px 30px rgba(12, 47, 56, 0.06);
+    }
+
+    .service-item span {
+      display: inline-grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      margin-bottom: 12px;
+      border-radius: 9px;
+      color: #ffffff;
+      background: linear-gradient(135deg, var(--teal), var(--blue));
+      font-weight: 950;
+    }
+
+    .service-item strong {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 1rem;
+    }
+
+    .service-item p {
+      font-size: 0.88rem;
+      line-height: 1.45;
+    }
+
+    .service-note {
+      border-left: 4px solid var(--gold);
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: #fffaf0;
+      color: var(--ink);
+      font-weight: 800;
+      line-height: 1.45;
+    }
+
+    .status {
+      margin-top: 12px;
+      color: var(--muted);
+      font-weight: 750;
+      min-height: 24px;
+    }
+
+    .status.error { color: var(--danger); }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .metric {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      box-shadow: 0 14px 34px rgba(12, 47, 56, 0.07);
+    }
+
+    .metric span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 850;
+      text-transform: uppercase;
+    }
+
+    .metric strong {
+      display: block;
+      margin-top: 7px;
+      font-size: 1.55rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    .list {
+      display: grid;
+      gap: 10px;
+      padding: 0;
+      margin: 0;
+      list-style: none;
+    }
+
+    .list li {
+      border-left: 4px solid var(--cyan);
+      padding: 10px 12px;
+      background: var(--soft);
+      border-radius: 8px;
+      color: var(--ink);
+      line-height: 1.45;
+    }
+
+    .chart {
+      display: grid;
+      gap: 10px;
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: minmax(90px, 160px) 1fr 58px;
+      gap: 10px;
+      align-items: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+      font-weight: 760;
+    }
+
+    .bar-track {
+      height: 10px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #e6f0f1;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, var(--teal), var(--gold));
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #ffffff;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 620px;
+    }
+
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #edf3f3;
+      text-align: left;
+      white-space: nowrap;
+      font-size: 0.88rem;
+    }
+
+    th {
+      background: #f3fafa;
+      color: var(--muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+    }
+
+    .hidden { display: none; }
+
+    @media (max-width: 920px) {
+      .hero, .command, .grid { grid-template-columns: 1fr; }
+      .hero { min-height: auto; }
+      .hero-visual { min-height: 360px; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .action-row, .service-grid { grid-template-columns: 1fr 1fr; }
+      .controls { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+
+    @media (max-width: 560px) {
+      .metrics, .visual-card, .action-row, .service-grid { grid-template-columns: 1fr; }
+      .hero-visual::after { height: 210px; }
+      .bar-row { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <nav class="nav">
+      <div class="brand"><span class="brand-mark"></span> AI Decision Intelligence</div>
+      <div class="nav-links">
+        <span>Analyze</span>
+        <span>Clean</span>
+        <span>Predict</span>
+      </div>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <div>
+        <div class="eyebrow">AI-powered decision workspace</div>
+        <h1>Turn business data into decisions, forecasts, and next actions.</h1>
+        <p class="hero-copy">
+          Upload a spreadsheet or launch the sample dataset. The platform profiles quality,
+          cleans records, explains patterns, recommends action, and trains a baseline model.
+        </p>
+        <div class="hero-actions">
+          <button class="btn" id="heroAnalyze">Analyze sample data</button>
+          <button class="btn secondary" id="heroUpload">Upload dataset</button>
+        </div>
+      </div>
+      <div class="hero-visual" aria-label="Decision intelligence product preview">
+        <div class="visual-card">
+          <div><span>Data quality</span><strong id="heroQuality">Ready</strong></div>
+          <div><span>Model mode</span><strong>Auto</strong></div>
+          <div><span>Decision flow</span><strong>Live</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="workspace" id="workspace">
+      <div class="command">
+        <div class="panel">
+          <h2>Decision Workspace</h2>
+          <p>Select a dataset and run the full decision intelligence workflow.</p>
+          <div class="controls">
+            <div class="field">
+              <label for="datasetFile">Dataset</label>
+              <input class="file-input" id="datasetFile" type="file" accept=".csv,.xlsx,.xls,.json">
+            </div>
+            <div class="field">
+              <label for="cleaningLevel">Cleaning level</label>
+              <select id="cleaningLevel">
+                <option selected>Advanced</option>
+                <option>Standard</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="missingThreshold">Missing threshold <span id="thresholdLabel">50%</span></label>
+              <input id="missingThreshold" type="range" min="5" max="95" value="50">
+            </div>
+            <div class="field">
+              <label for="targetSelect">Prediction target</label>
+              <select id="targetSelect">
+                <option value="">Analyze data first</option>
+              </select>
+            </div>
+          </div>
+          <div class="action-row">
+            <button class="btn tool-action" id="analyzeBtn" title="Profile the selected dataset and show insights">
+              <span>Analyze uploaded file</span>
+              <small>Clean, profile, and explain it</small>
+            </button>
+            <button class="btn secondary tool-action" id="sampleBtn" title="Start with the built-in sales data">
+              <span>Try sample data</span>
+              <small>No file needed</small>
+            </button>
+            <button class="btn secondary tool-action" id="trainBtn" title="Build a baseline prediction model after analysis">
+              <span>Train prediction model</span>
+              <small>Pick a target column first</small>
+            </button>
+            <button class="btn secondary tool-action" id="downloadBtn" title="Save the cleaned dataset after analysis">
+              <span>Export cleaned CSV</span>
+              <small>Available after analysis</small>
+            </button>
+          </div>
+          <div class="workflow-guide" aria-label="Workflow guide">
+            <div class="guide-step"><strong>1. Start</strong><span>Upload your file or try the sample dataset.</span></div>
+            <div class="guide-step"><strong>2. Understand</strong><span>Run analysis to clean data and reveal patterns.</span></div>
+            <div class="guide-step"><strong>3. Predict</strong><span>Choose the outcome column, then train a model.</span></div>
+          </div>
+          <div class="status" id="status">Ready for a CSV, Excel, or JSON dataset.</div>
+        </div>
+
+        <div class="panel service-panel">
+          <h3>Commercial AI Services</h3>
+          <p>Use this area as a guided business workflow: start with data, understand quality, find decisions, then build a prediction model when the target is clear.</p>
+          <div class="service-grid">
+            <div class="service-item">
+              <span>1</span>
+              <strong>Data profiling</strong>
+              <p>Checks rows, columns, missing values, duplicates, and usable field types.</p>
+            </div>
+            <div class="service-item">
+              <span>2</span>
+              <strong>Smart cleaning</strong>
+              <p>Prepares a cleaner dataset before insights or model training begin.</p>
+            </div>
+            <div class="service-item">
+              <span>3</span>
+              <strong>Decision insights</strong>
+              <p>Summarizes patterns and turns them into recommended next actions.</p>
+            </div>
+            <div class="service-item">
+              <span>4</span>
+              <strong>Prediction model</strong>
+              <p>Trains a baseline model after you select the outcome column.</p>
+            </div>
+          </div>
+          <div class="service-note">New users can click Try sample data first to see the full workflow without uploading a file.</div>
+        </div>
+      </div>
+
+      <div class="metrics hidden" id="metrics"></div>
+
+      <div class="grid hidden" id="insightGrid">
+        <div class="panel">
+          <h3>Executive Insights</h3>
+          <ul class="list" id="insights"></ul>
+        </div>
+        <div class="panel">
+          <h3>Decision Recommendations</h3>
+          <ul class="list" id="recommendations"></ul>
+        </div>
+      </div>
+
+      <div class="grid hidden" id="chartGrid">
+        <div class="panel">
+          <h3>Missing Values by Column</h3>
+          <div class="chart" id="missingChart"></div>
+        </div>
+        <div class="panel">
+          <h3>Model Results</h3>
+          <div id="modelResults"><p>Choose a prediction target and train a model.</p></div>
+        </div>
+      </div>
+
+      <div class="grid hidden" id="tableGrid">
+        <div class="panel">
+          <h3>Column Health</h3>
+          <div class="table-wrap" id="qualityTable"></div>
+        </div>
+        <div class="panel">
+          <h3>Data Preview</h3>
+          <div class="table-wrap" id="previewTable"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      source: "sample",
+      fileName: "",
+      fileBase64: "",
+      csvBase64: "",
+      lastAnalysis: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const status = $("status");
+
+    function setBusy(isBusy, message) {
+      ["analyzeBtn", "sampleBtn", "trainBtn", "downloadBtn", "heroAnalyze", "heroUpload"].forEach((id) => {
+        $(id).disabled = isBusy;
+      });
+      status.textContent = message;
+      status.classList.remove("error");
+    }
+
+    function setError(message) {
+      status.textContent = message;
+      status.classList.add("error");
+    }
+
+    function payloadBase() {
+      return {
+        source: state.source,
+        fileName: state.fileName,
+        fileBase64: state.fileBase64,
+        cleaningLevel: $("cleaningLevel").value,
+        missingThreshold: Number($("missingThreshold").value) / 100,
+        columnsToDrop: []
+      };
+    }
+
+    async function api(path, payload) {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json();
+      if (!response.ok || data.error) {
+        throw new Error(data.error || "Request failed.");
+      }
+      return data;
+    }
+
+    function formatNumber(value) {
+      return new Intl.NumberFormat().format(value ?? 0);
+    }
+
+    function metric(label, value, delta) {
+      const signed = delta === undefined ? "" : `<small>${delta > 0 ? "+" : ""}${formatNumber(delta)}</small>`;
+      return `<div class="metric"><span>${label}</span><strong>${formatNumber(value)}</strong>${signed}</div>`;
+    }
+
+    function renderMetrics(data) {
+      $("metrics").classList.remove("hidden");
+      $("metrics").innerHTML = [
+        metric("Rows", data.summary.rows, data.cleaningImpact.rows),
+        metric("Columns", data.summary.columns, data.cleaningImpact.columns),
+        metric("Missing cells", data.summary.missing_cells, data.cleaningImpact.missingCells),
+        metric("Duplicate rows", data.summary.duplicate_rows, data.cleaningImpact.duplicateRows)
+      ].join("");
+      $("heroQuality").textContent = `${formatNumber(data.summary.rows)} rows`;
+    }
+
+    function renderList(id, items) {
+      $(id).innerHTML = (items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("");
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+      }[char]));
+    }
+
+    function renderBars(items) {
+      if (!items || items.length === 0) {
+        $("missingChart").innerHTML = "<p>No missing values found in this dataset.</p>";
+        return;
+      }
+      const max = Math.max(...items.map((item) => item.value), 1);
+      $("missingChart").innerHTML = items.map((item) => `
+        <div class="bar-row">
+          <span>${escapeHtml(item.label)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, item.value / max * 100)}%"></div></div>
+          <strong>${item.value.toFixed(1)}%</strong>
+        </div>
+      `).join("");
+    }
+
+    function renderTable(targetId, payload) {
+      if (!payload || !payload.records || payload.records.length === 0) {
+        $(targetId).innerHTML = "<p>No records to display.</p>";
+        return;
+      }
+      const columns = payload.columns || Object.keys(payload.records[0]);
+      const thead = columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("");
+      const rows = payload.records.map((record) => `
+        <tr>${columns.map((column) => `<td>${escapeHtml(record[column])}</td>`).join("")}</tr>
+      `).join("");
+      $(targetId).innerHTML = `<table><thead><tr>${thead}</tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function renderRecordTable(targetId, records) {
+      if (!records || records.length === 0) {
+        $(targetId).innerHTML = "<p>No records to display.</p>";
+        return;
+      }
+      renderTable(targetId, { columns: Object.keys(records[0]), records });
+    }
+
+    function populateTargets(columns) {
+      const options = [`<option value="">Choose target</option>`].concat(
+        columns.map((column) => `<option value="${escapeHtml(column)}">${escapeHtml(column)}</option>`)
+      );
+      $("targetSelect").innerHTML = options.join("");
+    }
+
+    async function runAnalysis(useSample = false) {
+      if (useSample) {
+        state.source = "sample";
+      } else if (state.fileBase64) {
+        state.source = "upload";
+      }
+
+      setBusy(true, "Analyzing dataset...");
+      try {
+        const data = await api("/api/analyze", payloadBase());
+        state.lastAnalysis = data;
+        state.csvBase64 = data.csvBase64;
+        renderMetrics(data);
+        $("insightGrid").classList.remove("hidden");
+        $("chartGrid").classList.remove("hidden");
+        $("tableGrid").classList.remove("hidden");
+        renderList("insights", data.insights);
+        renderList("recommendations", data.recommendations);
+        renderBars(data.missingChart);
+        renderRecordTable("qualityTable", data.quality);
+        renderTable("previewTable", data.preview);
+        populateTargets(data.columns.all);
+        status.textContent = `Analysis complete for ${data.sourceName}. Choose a prediction target when you are ready to train a model.`;
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        setBusy(false, status.textContent);
+      }
+    }
+
+    async function trainModel() {
+      const target = $("targetSelect").value;
+      if (!state.lastAnalysis) {
+        setError("Run analysis first so the app can find columns for prediction.");
+        return;
+      }
+      if (!target) {
+        setError("Choose the outcome column you want to predict, then train the model.");
+        return;
+      }
+      setBusy(true, "Training and selecting the best model...");
+      try {
+        const data = await api("/api/predict", { ...payloadBase(), target });
+        const metrics = Object.entries(data.metrics).map(([name, value]) =>
+          `<div class="metric"><span>${escapeHtml(name.replaceAll("_", " "))}</span><strong>${Number(value).toFixed(3)}</strong></div>`
+        ).join("");
+        $("modelResults").innerHTML = `
+          <p>Selected ${escapeHtml(data.modelName || "a prediction model")} for ${escapeHtml(data.targetColumn)} (${escapeHtml(data.taskType)}).</p>
+          <div class="metrics">${metrics}</div>
+          <h3>Feature Importance</h3>
+          <div class="table-wrap" id="featureTable"></div>
+          <h3>Actual vs Predicted</h3>
+          <div class="table-wrap" id="predictionTable"></div>
+        `;
+        renderRecordTable("featureTable", data.featureImportance);
+        renderRecordTable("predictionTable", data.predictions);
+        status.textContent = "Model training complete.";
+      } catch (error) {
+        setError(error.message);
+      } finally {
+        setBusy(false, status.textContent);
+      }
+    }
+
+    function downloadCsv() {
+      if (!state.csvBase64) {
+        setError("Run analysis before downloading the cleaned CSV.");
+        return;
+      }
+      const link = document.createElement("a");
+      link.href = `data:text/csv;base64,${state.csvBase64}`;
+      link.download = "cleaned_dataset.csv";
+      link.click();
+    }
+
+    $("datasetFile").addEventListener("change", async (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+      const buffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      bytes.forEach((byte) => binary += String.fromCharCode(byte));
+      state.fileBase64 = btoa(binary);
+      state.fileName = file.name;
+      state.source = "upload";
+      status.textContent = `${file.name} selected. Run analysis when ready.`;
+    });
+
+    $("thresholdLabel").textContent = `${$("missingThreshold").value}%`;
+    $("missingThreshold").addEventListener("input", () => {
+      $("thresholdLabel").textContent = `${$("missingThreshold").value}%`;
+    });
+
+    $("analyzeBtn").addEventListener("click", () => runAnalysis(false));
+    $("sampleBtn").addEventListener("click", () => runAnalysis(true));
+    $("trainBtn").addEventListener("click", trainModel);
+    $("downloadBtn").addEventListener("click", downloadCsv);
+    $("heroAnalyze").addEventListener("click", () => {
+      $("workspace").scrollIntoView({ behavior: "smooth" });
+      runAnalysis(true);
+    });
+    $("heroUpload").addEventListener("click", () => {
+      $("workspace").scrollIntoView({ behavior: "smooth" });
+      $("datasetFile").click();
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+class DecisionIntelligenceHandler(BaseHTTPRequestHandler):
+    server_version = "DecisionIntelligenceHTTP/1.0"
+    client_disconnect_errors = (BrokenPipeError, ConnectionAbortedError, ConnectionResetError)
+
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
-    original_df = df
-    if columns_to_drop:
-        df = df.drop(columns=columns_to_drop)
-        st.caption("Dropped columns: " + ", ".join(columns_to_drop))
+    def handle_one_request(self) -> None:
+        try:
+            super().handle_one_request()
+        except self.client_disconnect_errors:
+            return
 
-    render_cleaning_level_note(cleaning_level)
-    cleaned_df = apply_selected_cleaning(df, cleaning_level, missing_threshold)
-    active_df = cleaned_df if use_cleaned_data else df
-    numeric_columns, categorical_columns, date_columns = get_column_groups(active_df)
+    def do_GET(self) -> None:
+        parsed_path = urllib.parse.urlparse(self.path)
+        if parsed_path.path == "/":
+            self.send_text(INDEX_HTML, "text/html; charset=utf-8")
+            return
+        if parsed_path.path == "/api/health":
+            self.send_json({"status": "ok"})
+            return
+        if parsed_path.path == "/assets/decision-hero.png":
+            self.send_file(HERO_IMAGE_PATH, "image/png")
+            return
+        self.send_error(404, "Not found")
 
-    tabs = st.tabs(
-        [
-            "Dashboard",
-            "Services",
-            "Quality",
-            "Clean",
-            "Profile",
-            "Explore",
-            "Actions",
-            "Predict",
-        ]
-    )
+    def do_POST(self) -> None:
+        try:
+            payload = self.read_json_body()
+            if self.path == "/api/analyze":
+                self.send_json(analyze_dataset(payload))
+                return
+            if self.path == "/api/predict":
+                self.send_json(train_prediction(payload))
+                return
+            self.send_error(404, "Not found")
+        except self.client_disconnect_errors:
+            return
+        except Exception as exc:
+            self.send_json({"error": str(exc)}, status=400)
 
-    with tabs[0]:
-        render_dashboard(active_df)
-    with tabs[1]:
-        render_services()
-    with tabs[2]:
-        render_data_quality(active_df)
-    with tabs[3]:
-        render_cleaning(df, cleaned_df, cleaning_level)
-    with tabs[4]:
-        render_profile(active_df, numeric_columns)
-    with tabs[5]:
-        render_explore(active_df, numeric_columns, categorical_columns, date_columns)
-    with tabs[6]:
-        render_recommendations(active_df, numeric_columns)
-    with tabs[7]:
-        render_prediction(active_df)
+    def read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(length)
+        if not body:
+            return {}
+        return json.loads(body.decode("utf-8"))
+
+    def send_text(self, content: str, content_type: str, status: int = 200) -> None:
+        encoded = content.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def send_json(self, payload: dict[str, Any], status: int = 200) -> None:
+        encoded = json.dumps(payload, allow_nan=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def send_file(self, path: Path, content_type: str) -> None:
+        if not path.exists():
+            self.send_error(404, "Asset not found")
+            return
+        content = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+
+def run_server(open_browser: bool = True) -> None:
+    if web_server_is_running():
+        if open_browser:
+            webbrowser.open(APP_URL)
+        print(f"Website is already running: {APP_URL}")
+        return
+
+    server = ThreadingHTTPServer((APP_HOST, APP_PORT), DecisionIntelligenceHandler)
+    print(f"Serving {APP_TITLE} at {APP_URL}")
+    if open_browser:
+        webbrowser.open(APP_URL)
+    server.serve_forever()
+
+
+def launch_detached() -> None:
+    if web_server_is_running():
+        webbrowser.open(APP_URL)
+        print(f"Website is already running: {APP_URL}")
+        return
+
+    subprocess.Popen([sys.executable, __file__, "--no-browser"])
+    time.sleep(1)
+    webbrowser.open(APP_URL)
 
 
 if __name__ == "__main__":
-    if running_inside_streamlit():
-        render_streamlit_app()
-    else:
-        launch_streamlit()
+    run_server(open_browser="--no-browser" not in sys.argv)

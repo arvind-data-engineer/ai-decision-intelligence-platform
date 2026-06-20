@@ -3,4 +3,3 @@ openpyxl
 pandas
 scikit-learn
 snowflake-snowpark-python
-streamlit
