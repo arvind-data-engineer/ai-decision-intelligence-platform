@@ -13,6 +13,8 @@ class PredictionResult:
     metrics: dict[str, float]
     feature_columns: list[str]
     target_column: str
+    feature_importance: pd.DataFrame
+    test_predictions: pd.DataFrame
 
 
 def _load_sklearn() -> dict[str, Any]:
@@ -86,6 +88,7 @@ def train_model(
     target_column: str,
     test_size: float = 0.2,
     random_state: int = 42,
+    max_explain_rows: int = 500,
 ) -> PredictionResult:
     """Train a basic prediction model for a selected target column."""
     sklearn = _load_sklearn()
@@ -105,6 +108,9 @@ def train_model(
         raise ValueError("No rows remain after removing missing target values.")
 
     X = model_df.drop(columns=[target_column])
+    if X.shape[1] == 0:
+        raise ValueError("At least one feature column is required to train a model.")
+
     y = model_df[target_column]
     task_type = detect_task_type(y)
 
@@ -135,13 +141,74 @@ def train_model(
     else:
         metrics = {"accuracy": float(accuracy_score(y_test, predictions))}
 
+    feature_importance = explain_model(
+        model=model,
+        X_test=X_test,
+        y_test=y_test,
+        feature_columns=X.columns.tolist(),
+        task_type=task_type,
+        random_state=random_state,
+        max_rows=max_explain_rows,
+    )
+    test_predictions = pd.DataFrame(
+        {
+            "actual": y_test.reset_index(drop=True),
+            "predicted": pd.Series(predictions).reset_index(drop=True),
+        }
+    )
+
     return PredictionResult(
         model=model,
         task_type=task_type,
         metrics=metrics,
         feature_columns=X.columns.tolist(),
         target_column=target_column,
+        feature_importance=feature_importance,
+        test_predictions=test_predictions,
     )
+
+
+def explain_model(
+    model: object,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    feature_columns: list[str],
+    task_type: str,
+    random_state: int = 42,
+    max_rows: int = 500,
+) -> pd.DataFrame:
+    """Explain a fitted model with permutation importance on original input columns."""
+    sklearn = _load_sklearn()
+    try:
+        from sklearn.inspection import permutation_importance
+    except ImportError as exc:
+        raise ImportError(
+            "scikit-learn inspection tools are required for model explainability."
+        ) from exc
+
+    if X_test.empty:
+        return pd.DataFrame(columns=["feature", "importance", "stddev"])
+
+    scoring = "r2" if task_type == "regression" else "accuracy"
+    explanation_X = X_test.head(max_rows)
+    explanation_y = y_test.head(max_rows)
+    result = permutation_importance(
+        model,
+        explanation_X,
+        explanation_y,
+        n_repeats=5,
+        random_state=random_state,
+        scoring=scoring,
+    )
+
+    importance = pd.DataFrame(
+        {
+            "feature": feature_columns,
+            "importance": result.importances_mean,
+            "stddev": result.importances_std,
+        }
+    )
+    return importance.sort_values("importance", ascending=False).reset_index(drop=True)
 
 
 def predict(result: PredictionResult, new_data: pd.DataFrame) -> pd.Series:

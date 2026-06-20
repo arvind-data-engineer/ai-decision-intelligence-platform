@@ -1,0 +1,7 @@
+[
+  {"date": "2026-01-01", "region": "North", "product": "A", "sales": 1200, "cost": 760, "profit": 440, "customer_count": 58},
+  {"date": "2026-01-02", "region": "South", "product": "B", "sales": 980, "cost": 650, "profit": 330, "customer_count": 43},
+  {"date": "2026-01-03", "region": "East", "product": "A", "sales": 1430, "cost": 820, "profit": 610, "customer_count": 66},
+  {"date": "2026-01-04", "region": "West", "product": "C", "sales": 870, "cost": 610, "profit": 260, "customer_count": 39},
+  {"date": "2026-01-05", "region": "North", "product": "B", "sales": 1560, "cost": 920, "profit": 640, "customer_count": 72}
+]

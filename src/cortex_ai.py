@@ -10,7 +10,7 @@ from src.snowpark_decision_intelligence import (
 )
 
 
-def ai_complete(session: Any, prompt: str, model: str = "claude-3-5-sonnet") -> str:
+def ai_complete(session: Any, prompt: str, model: str = "mistral-large") -> str:
     """Call Snowflake Cortex AI_COMPLETE with a text prompt."""
     row = session.sql("SELECT AI_COMPLETE(?, ?) AS RESPONSE", params=[model, prompt]).collect()[0]
     return row["RESPONSE"]
@@ -20,7 +20,7 @@ def generate_cortex_recommendations(
     session: Any,
     table_name: str,
     business_goal: str,
-    model: str = "claude-3-5-sonnet",
+    model: str = "mistral-large",
 ) -> str:
     """Generate decision recommendations from Snowflake table profiling results."""
     profile = get_table_profile(session, table_name)
